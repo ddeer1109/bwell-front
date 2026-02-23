@@ -1,38 +1,51 @@
+# ================================
+# Build Stage
+# ================================
+FROM node:20-alpine AS builder
 
-# => Build container
-FROM node:alpine3.11 as builder
 WORKDIR /app
-COPY package.json .
+
+# Copy package files first for dependency caching
+COPY package.json package-lock.json ./
+
+# Install dependencies (cached layer if package files unchanged)
+RUN npm ci --no-audit --progress=false
+
+# Copy source code
 COPY . .
-# Install node packages
-RUN npm install --no-audit --progress=false
-RUN npm install --global serve
+
+# Build the application
 RUN npm run build
 
-# => Run container
-FROM nginx:1.15.2-alpine
+# ================================
+# Runtime Stage
+# ================================
+FROM nginx:alpine AS runtime
 
-# Nginx config
+# Remove default nginx config
 RUN rm -rf /etc/nginx/conf.d
+
+# Copy custom nginx config
 COPY conf /etc/nginx
 
-# Static build
+# Copy built static files
 COPY --from=builder /app/build /usr/share/nginx/html/
 
-# Default port exposure
-EXPOSE 80
-
-# Copy .env file and shell script to container
+# Copy environment injection scripts
 WORKDIR /usr/share/nginx/html
 COPY ./env.sh .
 COPY .env .
 
-# Add bash
-RUN apk add --no-cache bash
+# Install bash for env.sh script
+RUN apk add --no-cache bash && \
+    chmod +x env.sh
 
+# Expose port
+EXPOSE 80
 
-# Make our shell script executable
-RUN chmod +x env.sh
+# Health check
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget --no-verbose --tries=1 --spider http://localhost:80/ || exit 1
 
-# Start Nginx server
-CMD ["/bin/bash", "-c", "/usr/share/nginx/html/env.sh && nginx -g \"daemon off;\""]
+# Start nginx with environment injection
+CMD ["/bin/bash", "-c", "/usr/share/nginx/html/env.sh && nginx -g 'daemon off;'"]
